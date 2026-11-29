@@ -17,6 +17,9 @@ VERSION = 'mini-v1'
 MODEL_DEFAULT = 'gpt-4.1-mini'
 MAX_INPUT_BYTES = 6500
 MAX_OUTPUT_TOKENS = 450
+CLAUDE_CAPACITY_ERRORS = {
+    'provider_insufficient_quota','provider_rate_limit_exceeded','provider_http_402','provider_http_429',
+}
 SCHEMA = {'type':'object','properties':{'selections':{'type':'array','maxItems':8,'items':{
     'type':'object','properties':{'field':{'type':'string'},'node_id':{'type':'integer'}},
     'required':['field','node_id'],'additionalProperties':False}}},'required':['selections'],'additionalProperties':False}
@@ -152,7 +155,10 @@ class MiniEnricher:
                     entry['status']='completed'
                 except Exception as exc:
                     usage=getattr(exc,'usage',{});self.audit['input_tokens']+=int(usage.get('input_tokens',0));self.audit['output_tokens']+=int(usage.get('output_tokens',0))
-                    entry.update(status='error',reason=str(exc) if str(exc) in ('missing_key','provider_http_401','provider_http_403','provider_http_429','provider_insufficient_quota','provider_rate_limit_exceeded','incomplete_response','invalid_response') else 'provider_error')
+                    entry.update(status='error',reason=str(exc) if (
+                        str(exc) in CLAUDE_CAPACITY_ERRORS or str(exc) in
+                        ('missing_key','provider_http_401','provider_http_403','incomplete_response','invalid_response')
+                    ) else 'provider_error')
                     self.budget.stop(entry['reason'])
             if result is None:
                 if stage in ('discovery_setup','access_recovery'):
@@ -160,10 +166,11 @@ class MiniEnricher:
                     entry['reason']='setup_worker_manages_backup';return []
                 from .manus_backup import configured,ManusError
                 if not configured():entry.setdefault('reason','openai_disabled');return []
+                if entry.get('reason') not in CLAUDE_CAPACITY_ERRORS:return []
                 self.calls+=1
                 try:
                     from .manus_queue import enqueue
-                    queued=enqueue(payload)
+                    queued=enqueue(payload,capacity_failure=entry['reason'])
                     entry.update(provider='manus',job_id=queued['id'],reason=queued.get('reason') or 'manus_pending',status=queued['status'])
                     if queued['status']!='completed':return []
                     result=queued['result']

@@ -34,7 +34,7 @@ jobs:
           from collector.client import Client
           from collector.pipeline_control import configuration
           db=Client();control=configuration(db,'enrichment')
-          active=control['can_run'] and (control.get('manus_new_tasks') or bool(db.request('GET','conference_manus_jobs',params={'status':'eq.running','task_id':'not.is.null','select':'id','limit':'1'})))
+          active=control['can_run'] and db.request('POST','rpc/manus_queue_has_work',json={})
           with open(os.environ['GITHUB_OUTPUT'],'a') as out: out.write('active='+str(bool(active)).lower()+'\n')
           PY
       - if: steps.pending.outputs.active == 'true'
@@ -49,6 +49,6 @@ jobs:
       - if: steps.pending.outputs.active == 'true'
         run: python -m collector.manus_queue
       - name: Publish readiness
-        if: always()
+        if: always() && steps.pending.outputs.active == 'true'
         continue-on-error: true
         run: python -m scripts.report_enrichment_status --authenticate-manus

@@ -69,20 +69,27 @@ class ManusClient:
 
     def usage(self):
         from datetime import datetime,timezone
+        from math import isfinite
         import time
         balance=self._request('GET','usage.availableCredits')
         try:
             allowance=float(balance['max_refresh_credits']);available=min(float(balance['refresh_credits']),float(balance['total_credits']))
             reset=float(balance['next_refresh_time'])
         except (ValueError,TypeError,KeyError):raise ManusError('manus_usage_unknown') from None
-        if balance.get('refresh_interval')!='daily' or allowance<=0 or available<0 or not time.time()<reset<time.time()+172800:raise ManusError('manus_usage_unknown')
+        if (balance.get('refresh_interval')!='daily'
+                or not all(isfinite(value) for value in (allowance,available,reset))
+                or allowance<=0 or available<0 or not time.time()<reset<time.time()+172800):
+            raise ManusError('manus_usage_unknown')
         spent=0;cursor=None
         for _ in range(5):
             data=self._request('GET','usage.list',params={**({'cursor':cursor} if cursor else {}),'limit':100})
             rows=data.get('data',[])
             try:
                 for row in rows:
-                    if float(row['created_at'])>=reset-86400 and row.get('type')=='cost':spent+=max(0,-float(row['credits']))
+                    if float(row['created_at'])>=reset-86400 and row.get('type')=='cost':
+                        credits=float(row['credits'])
+                        if not isfinite(credits):raise ValueError('Invalid credit usage')
+                        spent+=max(0,-credits)
             except (KeyError,ValueError,TypeError):raise ManusError('manus_usage_unknown') from None
             if not data.get('has_more') or rows and min(float(r['created_at']) for r in rows)<reset-86400:break
             cursor=data.get('next_cursor')

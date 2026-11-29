@@ -61,7 +61,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - run: python -m scripts.report_enrichment_status --authenticate-manus
+      - run: |
+          python -m scripts.report_enrichment_status --authenticate-manus
+          python -m scripts.probe_manus
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

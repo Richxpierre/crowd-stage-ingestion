@@ -6,12 +6,17 @@ from datetime import datetime,timezone
 from .client import Client
 from .manus_backup import ManusClient,ManusError,configured,prepare_task,validate_selection
 
-def enqueue(payload,db=None):
+def enqueue(payload,db=None,capacity_failure=None):
     from .claude_client import configured as claude_configured
     if not configured() and not claude_configured():raise ManusError('manus_disabled')
     prepare_task(payload)  # Reject unusable excerpts before creating a queue row.
     key=hashlib.sha256(('manus-mini-v2|'+json.dumps(payload,sort_keys=True)).encode()).hexdigest()
-    row=(db or Client()).request('POST','rpc/queue_manus_enrichment',json={'p_fingerprint':key,'p_payload':payload})
+    args={'p_fingerprint':key,'p_payload':payload}
+    operation='rpc/queue_manus_enrichment'
+    if capacity_failure:
+        operation='rpc/queue_manus_fallback'
+        args['p_error']=capacity_failure
+    row=(db or Client()).request('POST',operation,json=args)
     return row
 
 def patch(db,job,values):
@@ -89,6 +94,7 @@ def tick(db,client):
             if str(exc) in ('manus_invalid_result','manus_unobserved_selection','manus_structured_output_failed'):
                 client.stop(active[0]['task_id']);patch(db,active[0],{'status':'failed','reason':str(exc),'completed_at':datetime.now(timezone.utc).isoformat()})
             return {'reason':str(exc)}
+    # Never use dashboard or cached balances to authorize a paid submission.
     usage=client.usage()
     job=db.request('POST','rpc/claim_manus_enrichment',json={
         'p_allowance':usage['allowance'],'p_available':usage['available'],'p_spent':usage['spent'],'p_reset_at':usage['reset_at']})

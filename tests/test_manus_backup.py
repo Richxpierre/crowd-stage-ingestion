@@ -68,9 +68,17 @@ class ManusTests(unittest.TestCase):
  def test_primary_failure_can_queue_manus_alternative(self):
   from collector.mini_enrichment import MiniEnricher,WorkerBudget
   def primary(payload):raise RuntimeError('provider_http_429')
-  with patch('collector.manus_queue.enqueue',return_value={'id':'job','status':'queued'}):
+  with patch('collector.manus_queue.enqueue',return_value={'id':'job','status':'queued'}) as queue:
    ai=MiniEnricher(provider=primary,budget=WorkerBudget())
    ai.choose('event_location','https://organizer.org','Cloud',['country'],PAYLOAD['nodes'])
    self.assertEqual(ai.audit['passes'][0]['provider'],'manus')
+   self.assertEqual(queue.call_args.kwargs['capacity_failure'],'provider_http_429')
+ def test_primary_authentication_error_does_not_queue_manus(self):
+  from collector.mini_enrichment import MiniEnricher,WorkerBudget
+  def primary(payload):raise RuntimeError('provider_http_401')
+  with patch('collector.manus_queue.enqueue') as queue:
+   ai=MiniEnricher(provider=primary,budget=WorkerBudget())
+   ai.choose('event_location','https://organizer.org','Cloud',['country'],PAYLOAD['nodes'])
+   queue.assert_not_called()
 
 if __name__=='__main__':unittest.main()
