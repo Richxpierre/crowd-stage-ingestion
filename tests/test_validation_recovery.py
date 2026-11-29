@@ -1,5 +1,6 @@
 import json
 import unittest
+from datetime import date
 from collector.automatic import parse_page
 from collector.source_validation import validate_website,visible_date_conflicts,bad_page,unrelated_page_event,ancillary_event_url
 from collector.validation_recovery import scope_url,BoundedSearch,failure_code
@@ -68,10 +69,11 @@ class EvidenceTests(unittest.TestCase):
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
  async def test_generated_date_selector_cannot_override_conference_with_deadline(self):
-  html='<h4>MIRDEC International Academic Conference 24-25 November 2026, Barcelona</h4><h2>Submission deadline</h2><p>13 November 2026</p>'
+  year=date.today().year+1
+  html=f'<h4>MIRDEC International Academic Conference 24-25 November {year}, Barcelona</h4><h2>Submission deadline</h2><p>13 November {year}</p>'
   result=await validate_website({'url':URL},Reader({URL:html}),Search(results=[]))
   self.assertEqual(result['status'],'validated')
-  self.assertEqual({(r['start_date'],r['end_date']) for r in result['report']['event_evidence']},{('2026-11-24','2026-11-25')})
+  self.assertEqual({(r['start_date'],r['end_date']) for r in result['report']['event_evidence']},{(f'{year}-11-24',f'{year}-11-25')})
   self.assertNotIn('start_date',result['parse_settings']['parse_passes']['event_date']['selectors'])
  async def test_root_then_observed_event_url_is_third_and_final_strategy(self):
   target=ROOT+'/2027/annual-conference'

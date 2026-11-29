@@ -61,6 +61,46 @@ class ParsePassTests(unittest.TestCase):
         records=assemble(report,source)
         self.assertEqual({r['start_date']:r.get('venue') for r in records},{'2026-04-26':'Old Hall','2027-04-26':'New Hall'})
 
+    def test_dated_cards_keep_their_venues_and_ignore_previous_edition_links(self):
+        body = b'''<title>Cloud Conference</title><main><h1>Choose your event</h1>
+          <article><time>October 8-10, 2027</time><address>West Convention Center</address>
+            <h3>West</h3><a href="/archive/west-2026/">West 2026 recap</a></article>
+          <article><time>May 22-23, 2027</time><address>East Exhibition Hall</address>
+            <h3>East</h3><a href="/events/east-2027/">East 2027</a></article></main>'''
+        source = {**SOURCE, 'selectors': {'max_pages': 1, 'render': False}}
+        report, _ = collect_passes(Fetcher(body), source)
+        records = {row['start_date']: row for row in assemble(report, source)}
+        west, east = records['2027-10-08'], records['2027-05-22']
+        self.assertEqual(west['official_url'], URL)
+        self.assertEqual(west['source_record_id'], URL + 'archive/west-2026/|2027|cloud conference west')
+        self.assertEqual(west['venue'], 'West Convention Center')
+        self.assertEqual(west['extraction']['passes']['event_location'][0]['page_url'], URL)
+        self.assertEqual(east['venue'], 'East Exhibition Hall')
+        self.assertEqual(east['official_url'], URL + 'events/east-2027/')
+
+    def test_reviewed_evidence_does_not_restore_a_stale_edition_link(self):
+        body = b'''<title>Cloud Conference</title><main><h1>Choose your event</h1>
+          <article><time>October 8-10, 2027</time><address>West Convention Center</address>
+            <h3>West</h3><a href="/archive/west-2026/">West 2026 recap</a></article></main>'''
+        recipe = dict(title='Cloud Conference West 2027', edition='2027', start_date='2027-10-08',
+                      page_url=URL, event_url=URL + 'west-2026/',
+                      source_record_id=URL + 'west-2026/|2027|cloud conference west',
+                      require_text=['October 8-10, 2027', 'West Convention Center'])
+        passes = {
+            'event_date': {'verified_events': [{**recipe, 'fields': {
+                'start_date': '2027-10-08', 'end_date': '2027-10-10'}}]},
+            'event_location': {'verified_events': [{**recipe, 'fields': {
+                'city': 'West City', 'venue': 'West Convention Center'}}]},
+        }
+        source = {**SOURCE, 'selectors': {'max_pages': 1, 'render': False, 'parse_passes': passes}}
+        report, _ = collect_passes(Fetcher(body), source)
+        records = assemble(report, source)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['source_record_id'], URL + 'archive/west-2026/|2027|cloud conference west')
+        self.assertEqual(records[0]['official_url'], URL)
+        self.assertEqual(records[0]['city'], 'West City')
+        self.assertEqual(records[0]['venue'], 'West Convention Center')
+
     def test_mixed_currencies_and_conflicting_locations_stay_unknown(self):
         body=page(node(startDate='2027-04-26',offers=[{'price':10,'priceCurrency':'EUR'},{'price':5,'priceCurrency':'USD'}]))
         report,_=collect_passes(Fetcher(body),SOURCE)

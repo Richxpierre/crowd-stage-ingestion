@@ -13,7 +13,7 @@ import time
 import unicodedata
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup
-from .automatic import parse_page, discover_links, same_site, date_range, EVENT_WORD
+from .automatic import parse_page, discover_links, same_site, date_range, EVENT_WORD, wrong_url_edition
 from .parsers import _ld_nodes, _is_event, _extract_location, clean_url, plain, date_part, _finish
 from .images import choose_image
 from urllib.parse import urlsplit,urlunsplit
@@ -258,6 +258,11 @@ def extract_pass(kind, pages, source, config, on_page=None, snapshot_cache=None)
         if kind!='event_date' and not nodes:
             from .metadata import infer
             dated_records=page_records()
+            if kind == 'event_location':
+                for rec in dated_records:
+                    if rec.get('extraction', {}).get('method') == 'dated_html' and rec.get('venue'):
+                        add(rec['title'], rec['start_date'], {'venue': rec['venue']},
+                            'dated_html_card', rec.get('event_url'))
             if len(dated_records)==1:
                 rec=dated_records[0]
                 if 'html_metadata' not in cached:cached['html_metadata']=infer(body,url,rec['title'],rec,single_event=True)
@@ -282,6 +287,19 @@ def extract_pass(kind, pages, source, config, on_page=None, snapshot_cache=None)
             results[:]=[row for row in results if row['evidence']['page_url']!=url]
         for recipe,title,start,fields in verified:
             event_url=canonical_page(recipe.get('event_url') or source['url'])
+            edition = start[:4]
+            if wrong_url_edition(event_url, edition) and same_site(url, event_url) and not wrong_url_edition(url, edition):
+                # The reviewed excerpts matched this snapshot. An older edition link must not
+                # override that page or create a second observation for the same dated card.
+                event_url = canonical_page(url)
+                title_key = identity(re.sub(rf'\b{edition}\b', '', title))
+                matches = [record for record in page_records()
+                           if record['start_date'] == start and canonical_page(record['event_url']) == event_url
+                           and identity(re.sub(rf'\b{edition}\b', '', record['title'])) == title_key]
+                if len(matches) == 1:
+                    title = matches[0]['title']
+                    if kind == 'event_date':
+                        fields['source_record_id'] = matches[0]['source_record_id']
             if kind=='event_date':
                 results[:]=[row for row in results if not (
                     row['fields'].get('source_record_id')==fields['source_record_id'] or

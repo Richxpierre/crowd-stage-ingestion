@@ -44,6 +44,7 @@ DATE_PATTERNS = [
     re.compile(fr'(?P<d>{D})\s+(?P<m>{M})\s*,?\s*(?P<y>20\d{{2}})', re.I),
 ]
 SKIP_PATH = re.compile(r'/(?:schedule|sessions?|speakers?|news|blog|press|privacy|legal|terms|exit|login|signup|sponsors?|exhibitors?)(?:/|$)', re.I)
+ARCHIVE_PATH = re.compile(r'/(?:archives?|past-events|previous-editions)(?:/|$)', re.I)
 EVENT_WORD = re.compile(r'conference|conférence|conferencia|conferência|conferenza|konferenz|congress|kongress|congreso|congresso|symposium|convention|\bexpo\b|summit|trade.?show|festival|con\b|\bevent|jahrestagung', re.I)
 
 
@@ -90,6 +91,15 @@ def relevant_url(url, root):
     p = urlsplit(url)
     return same_site(url, root) and not p.query and not SKIP_PATH.search(p.path) and not re.search(
         r'\.(?:jpg|png|svg|webp|pdf|zip|js|css|woff2?|mp4)$', p.path, re.I)
+
+
+def wrong_url_edition(url, edition):
+    years = set(re.findall(r'(?<!\d)20\d{2}(?!\d)', urlsplit(url).path))
+    return bool(years and edition not in years)
+
+
+def wrong_archive_edition(url, edition):
+    return bool(ARCHIVE_PATH.search(urlsplit(url).path) and wrong_url_edition(url, edition))
 
 
 def _brand(soup, source):
@@ -148,7 +158,11 @@ def parse_sections(body, source, page_url):
             link_context = context.parent
         links = [clean_url(urljoin(page_url,a['href'])) for a in link_context.find_all('a',href=True)]
         links = [u for u in links if u and relevant_url(u,source['url']) and urlsplit(u).path != '/']
-        event_url = links[0] if links else page_url
+        edition = dates[0][:4]
+        previous_target = links[0] if links else page_url
+        event_url = next((u for u in links if not wrong_archive_edition(u, edition)), page_url)
+        if wrong_archive_edition(event_url, edition):
+            continue
         # The text is preserved as a venue. Only split city/country when explicitly comma-separated.
         parts = [p.strip() for p in loc.split(',')]
         city = parts[0] if len(parts)==2 else None
@@ -160,7 +174,8 @@ def parse_sections(body, source, page_url):
             cfp_deadline=None,status='upcoming',source_url=page_url)
         card=context if context.name in ('article','figure') else context.find_parent(['article','figure']) or link_context
         record.update(choose_image(soup,page_url,card=card,selectors=source.get('selectors')))
-        identity = f'{event_url}|{dates[0][:4]}|{title.lower()}'
+        # Preserve the identity previously derived from the card so a URL correction updates its row.
+        identity = f'{previous_target}|{edition}|{title.lower()}'
         try:
             record = _finish(record,source['publisher'],identity)
             records.append(_evidence(record,source,'dated_html',text))
