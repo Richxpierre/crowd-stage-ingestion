@@ -1,10 +1,11 @@
+import asyncio
 import json
 import os
 import unittest
 import time
 from unittest.mock import patch
-from collector.mini_enrichment import MiniEnricher,WorkerBudget,enrich_pass,discover_links,MAX_INPUT_BYTES,field_nodes
-from collector.parse_passes import extract_pass,assemble,PASS_TYPES
+from collector.mini_enrichment import MiniEnricher,WorkerBudget,assist_pass,enrich_pass,discover_links,MAX_INPUT_BYTES,field_nodes
+from collector.parse_passes import collect_passes,extract_pass,assemble,PASS_TYPES
 
 URL='https://organizer.org/event'
 SOURCE={'name':'Cloud Conference','url':URL,'publisher':'Organizer','kind':'auto','selectors':{'single_event':True}}
@@ -64,6 +65,53 @@ class MiniTests(unittest.TestCase):
   self.assertEqual(rows[0]['fields'],{'country':'France','region':'Europe'})
   self.assertEqual(rows[0]['evidence']['method'],'ai_observed_nodes')
   self.assertEqual(rows[0]['evidence']['page_url'],URL)
+ def test_validation_hands_verified_parser_settings_to_refresh(self):
+  from collector.source_validation import validate_website
+  from test_source_validation import Reader,Search
+  body=BODY.replace(b'<p>Event location</p>',b'')
+  def provider(p):
+   selected=[{'field':'country','node_id':n['id']} for n in p['nodes']
+             if 'country' in p['fields'] and n['value']=='France']
+   return {'selections':selected},{}
+  with patch('collector.mini_enrichment.MiniEnricher',return_value=self.worker(provider)):
+   validation=asyncio.run(validate_website({'url':URL},Reader({URL:body.decode()}),Search(results=[])))
+  self.assertEqual(validation['status'],'validated')
+  proposal=validation['parse_settings']['parse_passes']['event_location']['ai_proposal']
+  self.assertEqual(proposal['selectors'],{'country':'#country'})
+  self.assertIn('country',proposal['proof'])
+
+  class Refresh:
+   def fetch(self,url):return 200,body,{}
+  source={**SOURCE,'selectors':{**validation['parse_settings'],'max_pages':1,'render':False}}
+  no_provider=self.worker(lambda p:self.fail('Valid settings should replay without another call'))
+  with patch('collector.mini_enrichment.MiniEnricher',return_value=no_provider):
+   report,run=collect_passes(Refresh(),source,selected=('event_location',))
+  location=report['event_location']
+  self.assertEqual(location['status'],'success')
+  self.assertTrue(any(r['fields'].get('region')=='Europe' for r in location['results']))
+  self.assertEqual(no_provider.audit['calls'],0)
+  self.assertEqual(run['parser_assistance']['event_location'],proposal)
+  self.assertEqual(no_provider.audit['passes'][-1]['status'],'parser_settings_reused')
+ def test_stale_parser_settings_are_rechecked_on_the_current_snapshot(self):
+  def choose_country(p):
+   node=next(n for n in p['nodes'] if n['value'] in ('France','Japan'))
+   return {'selections':[{'field':'country','node_id':node['id']}]},{}
+  _,config=assist_pass('event_location',{URL:BODY},SOURCE,{},[],self.worker(choose_country))
+  fresh=BODY.replace(b'>France<',b'>Japan<')
+  ai=self.worker(choose_country)
+  rows,updated=assist_pass('event_location',{URL:fresh},SOURCE,config,[],ai)
+  self.assertEqual(rows[0]['fields']['region'],'APAC')
+  self.assertEqual(ai.audit['calls'],1)
+  self.assertNotEqual(updated['ai_proposal']['proof'],config['ai_proposal']['proof'])
+ def test_optional_assistance_errors_and_manual_recipes_keep_baseline(self):
+  baseline=[{'fields':{'venue':'Hall'}}]
+  ai=self.worker(lambda p:self.fail('Invalid proposals should not call the provider'))
+  with patch('collector.mini_enrichment.enrich_pass',side_effect=ValueError('fixture error')) as assist:
+   self.assertEqual(assist_pass('event_location',{URL:BODY},SOURCE,{},baseline,ai),(baseline,{}))
+   guarded={'require_verified':True}
+   self.assertEqual(assist_pass('event_location',{URL:BODY},SOURCE,guarded,baseline,ai),(baseline,guarded))
+   assist.assert_called_once()
+  self.assertEqual(ai.audit['passes'][-1]['reason'],'parser_assistance_failed')
  def test_selected_attendance_text_is_normalized_by_rules(self):
   def provider(p):
    node=next(n for n in p['nodes'] if n['value']=='Hybrid conference')

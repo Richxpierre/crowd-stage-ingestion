@@ -18,6 +18,15 @@ URL and edition. Administrator-declared single-event websites can join their
 configured supplementary pages. Conflicting values stay unknown. Missing facts
 can retain prior observations only for exactly the same identity and dates.
 
+Validation and refresh can ask the configured Claude worker to select evidence
+nodes for missing fields on a single-event source. Accepted selections produce
+advisory parser settings tied to the organizer page, event and a digest of the
+visible node and its context. Refresh rechecks the selector and digest against
+the current page before reuse. Changed evidence can trigger a bounded new
+selection. Existing fields and admin-reviewed recipes keep precedence, and
+provider failure leaves deterministic extraction available. Manus research
+continues to use its existing quoted-evidence fallback.
+
 Progress rows are emitted before network collection starts, after each shared
 page fetch, after each extracted page and at pass completion. `progress_stage`,
 `pages_done`, `pages_total` and `heartbeat_at` distinguish page-budget use from

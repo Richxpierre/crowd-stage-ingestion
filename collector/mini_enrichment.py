@@ -215,10 +215,61 @@ def field_nodes(body, kind):
     return nodes,selectors
 
 
+def parser_node_digest(node):
+    return hashlib.sha256(json.dumps(
+        [node['value'],node['context'],node['hint']],ensure_ascii=True
+    ).encode()).hexdigest()
+
+
+def select_parser_nodes(enricher, kind, url, event, fields, nodes, selectors, proposal):
+    replay = []
+    if (proposal.get('version') == VERSION and proposal.get('page_url') == url
+            and proposal.get('event') == event):
+        for field in fields:
+            selector = proposal.get('selectors',{}).get(field)
+            digest = proposal.get('proof',{}).get(field)
+            matches = [node['id'] for node in nodes
+                       if selectors[node['id']] == selector and parser_node_digest(node) == digest]
+            if len(matches) == 1:
+                replay.append({'field':field,'node_id':matches[0]})
+    if replay:
+        enricher.audit['passes'].append({
+            'stage':kind,'status':'parser_settings_reused',
+            'selected_fields':sorted(row['field'] for row in replay),
+        })
+        if len(replay) == len(fields):
+            return replay
+        if kind != 'event_date':
+            selected = {row['field'] for row in replay}
+            stale = [field for field in fields if field in proposal['selectors'] and field not in selected]
+            return replay + (enricher.choose(kind,url,event,stale,nodes) if stale else [])
+        # Event dates must be checked as a pair, even when only one old selector changed.
+    return enricher.choose(kind,url,event,fields,nodes)
+
+
+def parser_proposal(url, event, fields, mapping, nodes, selectors):
+    verified = {field:selector for field,selector in mapping.items() if field in fields}
+    digests = {selectors[node['id']]:parser_node_digest(node) for node in nodes}
+    return {'page_url':url,'event':event,'selectors':verified,'version':VERSION,
+            'proof':{field:digests[selector] for field,selector in verified.items()}}
+
+
+def assist_pass(kind,pages,source,config,results,enricher):
+    """An optional provider failure must not fail a deterministic extraction pass."""
+    if config.get('reviewed_only') or config.get('require_verified') or config.get('verified_events'):
+        return results,config
+    try:
+        return enrich_pass(kind,pages,source,config,results,enricher)
+    except Exception:
+        enricher.audit['passes'].append({'stage':kind,'status':'error','reason':'parser_assistance_failed'})
+        return results,config
+
+
 def enrich_pass(kind,pages,source,config,results,enricher):
     """Fill absent fields only, on a single known edition. Existing facts win."""
     from .parse_passes import FIELDS,overrides,extract_pass
-    if not enabled():return results,config
+    proposal=config.get('ai_proposal') or {}
+    if not enabled() and not proposal:return results,config
     if not (source.get('selectors') or {}).get('single_event'):return results,config
     # A previously verified dedicated source may need help locating its date node
     # after a layout change. Date values are still parsed from explicit page text.
@@ -234,7 +285,7 @@ def enrich_pass(kind,pages,source,config,results,enricher):
             from .parse_passes import event_nodes
             if len(list(event_nodes(body)))>1:continue
             nodes,selectors=field_nodes(body,kind)
-            chosen=enricher.choose(kind,url,title,('start_date','end_date'),nodes)
+            chosen=select_parser_nodes(enricher,kind,url,title,('start_date','end_date'),nodes,selectors,proposal)
             mapping={}
             for field in ('start_date','end_date'):
                 ids={r['node_id'] for r in chosen if r['field']==field}
@@ -250,7 +301,8 @@ def enrich_pass(kind,pages,source,config,results,enricher):
             extras=[r for r in trial if r['evidence']['method']=='admin_selectors']
             for row in extras:
                 row['evidence'].update(method='ai_observed_date_nodes',selectors=mapping)
-            if extras:return extras,{**config,'ai_proposal':{'page_url':url,'selectors':mapping,'version':VERSION}}
+            if extras:
+                return extras,{**config,'ai_proposal':parser_proposal(url,title,mapping,mapping,nodes,selectors)}
         return results,config
     present={k for r in results for k,v in r['fields'].items() if v not in (None,'',[],'unknown')}
     priorities={
@@ -269,7 +321,8 @@ def enrich_pass(kind,pages,source,config,results,enricher):
             dated=[{**hint['fields'],'title':hint['title'],'event_url':hint['event_url']}]
         if len(dated)!=1:continue
         nodes,selectors=field_nodes(body,kind)
-        selected=enricher.choose(kind,url,dated[0]['title']+' '+dated[0]['start_date'],fields,nodes)
+        event=dated[0]['title']+' '+dated[0]['start_date']
+        selected=select_parser_nodes(enricher,kind,url,event,fields,nodes,selectors,proposal)
         mapping={}
         for field in fields:
             choices={r['node_id'] for r in selected if r['field']==field}
@@ -324,7 +377,7 @@ def enrich_pass(kind,pages,source,config,results,enricher):
             elif field in ('city','venue') and (len(values[field])>100 or re.search(r'https?://|@',values[field])):values.pop(field)
         if not values:continue
         from .parse_passes import canonical_page
-        if values.get('country'):
+        if values.get('country') and 'region' not in present:
             from .metadata import region_for
             values['region']=region_for(values['country'])
         merged.append({'title':dated[0]['title'],'start_date':dated[0]['start_date'],
@@ -335,9 +388,8 @@ def enrich_pass(kind,pages,source,config,results,enricher):
                             'evidence':{k:{'value':v,'method':'ai_observed_nodes','confidence':'medium',
                                 'page_url':url,'text':'Selected directly from organizer page; selector '+str(mapping.get(k) or mapping.get('country'))}
                                 for k,v in values.items()}}}})
-        # Keep proposals in the report, not admin selector overrides. On repeat
-        # snapshots cached node IDs are re-verified; changed evidence needs a new call.
-        new_config['ai_proposal']={'page_url':url,'selectors':mapping,'fields':list(values),'version':VERSION}
+        # Persist an advisory parser setting with proof for the selected DOM node.
+        new_config['ai_proposal']=parser_proposal(url,event,values,mapping,nodes,selectors)
     return merged,new_config
 
 

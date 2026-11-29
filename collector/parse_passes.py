@@ -332,8 +332,10 @@ def public_page_fallback(fetcher,url,source):
 
 
 def collect_passes(fetcher, source, selected=None, on_result=None):
-    from .mini_enrichment import MiniEnricher,enrich_pass
+    from .mini_enrichment import MiniEnricher,assist_pass
     ai=MiniEnricher((source.get('discovery_report') or {}).get('ai_enrichment') or (source.get('selectors') or {}).get('ai_enrichment'))
+    saved_proposals=(source.get('discovery_report') or {}).get('parser_assistance')
+    proposals=dict(saved_proposals) if isinstance(saved_proposals,dict) else {}
     selected=tuple(selected or PASS_TYPES)
     if any(p not in PASS_TYPES for p in selected): raise ValueError('Unknown parse pass')
     options=(source.get('selectors') or {}).get('parse_passes') or {}
@@ -430,7 +432,9 @@ def collect_passes(fetcher, source, selected=None, on_result=None):
         load(url)
     snapshot_cache={}
     for kind in selected:
-        cfg=options.get(kind) or {}; t=time.monotonic()
+        cfg=dict(options.get(kind) or {}); t=time.monotonic()
+        if kind in proposals:
+            cfg['ai_proposal']=proposals[kind]
         item={**live[kind],'progress_stage':'extracting','pages_done':0,'pages_total':0,'heartbeat_at':now()}
         if on_result:on_result(kind,item)
         try:
@@ -444,9 +448,11 @@ def collect_passes(fetcher, source, selected=None, on_result=None):
                     item.update(pages_done=item['pages_done']+1,heartbeat_at=now())
                     if on_result:on_result(kind,dict(item))
                 item['results']=extract_pass(kind,chosen,source,cfg,on_page=page_done,snapshot_cache=snapshot_cache)
-                if not cfg.get('reviewed_only'):
+                if not (cfg.get('reviewed_only') or cfg.get('require_verified') or cfg.get('verified_events')):
                     item['results']=add_research(kind,pages,source,item['results'],research)
-                    item['results'],_=enrich_pass(kind,chosen,source,cfg,item['results'],ai)
+                    item['results'],resolved=assist_pass(kind,chosen,source,cfg,item['results'],ai)
+                    if resolved.get('ai_proposal'):
+                        proposals[kind]=resolved['ai_proposal']
                 if kind=='event_date' and len(item['results'])==1:
                     source={**source,'_ai_event_identity':item['results'][0]}
                 item['ai_enrichment']={k:v for k,v in ai.audit.items() if k!='cache'}
@@ -461,7 +467,8 @@ def collect_passes(fetcher, source, selected=None, on_result=None):
         if research:ai.audit['research']={k:research.get(k) for k in ('id','status','reason')}
     except Exception:ai.audit['research']={'status':'unavailable'}
     return report,dict(mode='four_pass',started_at=started,pages=list(pages),pages_checked=len(pages),browser_fallbacks=browser_fallbacks,
-                       errors=[{'url':u,'message':m} for u,m in errors.items()],parse_passes=report,ai_enrichment=ai.audit)
+                       errors=[{'url':u,'message':m} for u,m in errors.items()],parse_passes=report,ai_enrichment=ai.audit,
+                       parser_assistance=proposals)
 
 def assemble(report, source):
     """Join independent facts only when there is one matching edition candidate."""

@@ -243,7 +243,7 @@ async def _validate_site(candidate,reader,search):
         single=len(editions)==1 and len(all_editions)==1
         source['selectors']['single_event']=single
         plan={};results={};snapshot_cache={}
-        from .mini_enrichment import MiniEnricher,enrich_pass
+        from .mini_enrichment import MiniEnricher,assist_pass
         ai=candidate.get('_mini_enricher') or MiniEnricher((candidate.get('report') or {}).get('ai_enrichment'))
         for kind in PASS_TYPES:
             initial=extract_pass(kind,pages,source,{},snapshot_cache=snapshot_cache)[:50]
@@ -283,7 +283,11 @@ async def _validate_site(candidate,reader,search):
                 config['page_urls']=resolved
             if not manual_recipe:extracted=add_research(kind,pages,source,extracted,research)
             config['page_urls']=list(dict.fromkeys(config['page_urls']+[r['evidence']['page_url'] for r in extracted]))[:5]
-            if not manual_recipe:extracted,config=await asyncio.to_thread(enrich_pass,kind,{u:pages[u] for u in config['page_urls']},source,config,extracted,ai)
+            if not manual_recipe:
+                extracted,config=await asyncio.to_thread(
+                    assist_pass,kind,{u:pages[u] for u in config['page_urls']},source,config,extracted,ai)
+            if kind=='event_date' and len(extracted)==1:
+                source={**source,'_ai_event_identity':extracted[0]}
             plan[kind]=config
             results[kind]={'status':'success' if extracted else 'missing','results':extracted,'errors':[]}
         assembled=assemble(results,source)
