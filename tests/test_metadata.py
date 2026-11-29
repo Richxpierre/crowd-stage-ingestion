@@ -26,6 +26,21 @@ class MetadataTests(unittest.TestCase):
  def test_footer_office_address_ignored(self):
   result=infer(html()+b'<footer>Location: France. Online conference</footer>',S['url'],'Example Conference')
   self.assertNotIn('region',result['fields']);self.assertNotIn('format',result['fields'])
+ def test_country_from_named_venue_address_beyond_page_excerpt(self):
+  address='Joan Muyskenweg 20, 1096 CJ Amsterdam, Netherlands'
+  body=('<main><h1>Example Conference</h1>'+'long page '*5000+
+        '<h4>Amstel Hotel - Amsterdam</h4><div class="location-address">'+address+'</div>'+
+        '<h4>Different Hall</h4><address>123 Road, France</address></main>').encode()
+  result=infer(body,S['url'],'Example Conference',{'venue':'Hotel Amsterdam Amstel'})
+  self.assertEqual(result['fields']['country'],'Netherlands')
+  self.assertEqual(result['fields']['region'],'Europe')
+  self.assertEqual(result['evidence']['region']['text'],address)
+  self.assertNotIn('region',infer(body,S['url'],'Example Conference')['fields'])
+ def test_venue_address_does_not_treat_state_code_as_country(self):
+  body=b'<main><h1>Example Conference</h1><h4>Sample Hotel</h4><address>20 Road, San Diego, CA</address></main>'
+  result=infer(body,S['url'],'Example Conference',{'venue':'Sample Hotel'})
+  self.assertNotIn('country',result['fields'])
+  self.assertNotIn('region',result['fields'])
  def test_virtual_hybrid_and_physical(self):
   for text,fmt in [('An online conference','online'),('A hybrid conference','hybrid'),('An in-person conference','in_person')]:self.assertEqual(infer(html(text),S['url'],'Example Conference')['fields']['format'],fmt)
  def test_recordings_and_registration_are_not_virtual_attendance(self):

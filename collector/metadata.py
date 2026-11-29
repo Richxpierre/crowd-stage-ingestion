@@ -26,6 +26,37 @@ def country_code(value):
 def region_for(value):
  code=country_code(value);return COUNTRIES[code][1] if code else None
 
+
+def venue_address_country(scope, venue):
+ def words(text):
+  return sorted(re.findall(r'[^\W_]+', unicodedata.normalize('NFKC', text).casefold()))
+
+ venue_words = words(venue or '')
+ if len(venue_words) < 2:
+  return None
+ countries = {}
+ for heading in scope.find_all(['h2', 'h3', 'h4', 'h5', 'h6']):
+  if words(heading.get_text(' ', strip=True)) != venue_words:
+   continue
+  address = heading.find_next_sibling()
+  if not address:
+   continue
+  marked_address = address.name == 'address' or address.get('itemprop') == 'address'
+  marked_address = marked_address or any(re.search(r'(?:^|[-_])address(?:[-_]|$)', name, re.I)
+                                         for name in address.get('class', []))
+  if not marked_address:
+   continue
+  text = address.get_text(' ', strip=True)
+  parts = text.rsplit(',', 1)
+  # A trailing country name in a street address is useful. Short state/province codes are ambiguous.
+  if len(parts) != 2 or len(text) > 240 or not re.search(r'\d', parts[0]):
+   continue
+  code = ALIASES.get(parts[1].strip().rstrip('.').casefold())
+  if code:
+   countries.setdefault(code, text)
+ return next(iter(countries.items())) if len(countries) == 1 else None
+
+
 def infer(body,url,title,known=None,node=None,single_event=False):
  known=known or {};node=node or {};fields={};proof={};warnings=[];suggestions={}
  soup=BeautifulSoup(body.decode('utf-8','replace') if isinstance(body,bytes) else body,'html.parser')
@@ -40,6 +71,12 @@ def infer(body,url,title,known=None,node=None,single_event=False):
   if value is not None:fields[key]=value;proof[key]={'value':value,'method':method,'confidence':confidence,'page_url':url,'text':str(evidence)[:300]}
  code=country_code(known.get('country'))
  if code:put('region',COUNTRIES[code][1],'event_country',known['country'])
+ if not code:
+  address_country = venue_address_country(main, known.get('venue'))
+  if address_country:
+   code, address = address_country
+   put('country', COUNTRIES[code][0], 'event_venue_address', address)
+   put('region', COUNTRIES[code][1], 'event_venue_address', address)
  # Location wording and title are stronger than general page mentions or organizer footer addresses.
  contexts=[title]+([h.get_text(' ',strip=True) for h in main.find_all(['h2','h3','h4']) if len(h.get_text(' ',strip=True))<160] if dedicated or single_event else [])+[m.group(0) for m in re.finditer(r'(?:venue|location|held in|held at|takes place in|take place in|conference in|conference at|join us in)\s*[:–-]?\s*.{0,220}',scoped,re.I)]
  found={country_code(name) for context in contexts for name in ALIASES if len(name)>3 and re.search(r'(?<!\w)'+re.escape(name)+r'(?!\w)',context,re.I)};found.discard(None)
