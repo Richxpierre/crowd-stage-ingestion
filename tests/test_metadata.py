@@ -14,6 +14,23 @@ class MetadataTests(unittest.TestCase):
   body=('<script type="application/ld+json">'+json.dumps(n)+'</script>').encode()
   report={p:{'results':extract_pass(p,{S['url']:body},S,{}),'status':'success'} for p in PASS_TYPES}
   rec=assemble(report,S)[0];self.assertEqual(rec['region'],'North America');self.assertEqual(rec['format'],'in_person');self.assertEqual(rec['event_kind'],'conference')
+ def test_hybrid_location_keeps_physical_address_listed_after_virtual_location(self):
+  n={'@type':'Event','name':'Example Conference','startDate':'2027-06-01','url':S['url'],
+     'eventAttendanceMode':'https://schema.org/MixedEventAttendanceMode','location':[
+         {'@type':'VirtualLocation','name':'Online platform','url':S['url']},
+         {'@type':'Place','name':'Amstel Hall','address':{
+             'addressLocality':'Amsterdam','addressCountry':'Netherlands'}}]}
+  body=('<script type="application/ld+json">'+json.dumps(n)+'</script>').encode()
+  report={p:{'results':extract_pass(p,{S['url']:body},S,{}),'status':'success'} for p in PASS_TYPES}
+  record=assemble(report,S)[0]
+  self.assertEqual((record['venue'],record['city'],record['country'],record['region'],record['format']),
+                   ('Amstel Hall','Amsterdam','Netherlands','Europe','hybrid'))
+ def test_conflicting_physical_venues_do_not_get_first_place_in_list(self):
+  from collector.parsers import _extract_location
+  self.assertEqual(_extract_location([
+      {'@type':'Place','name':'Hall A','address':{'addressLocality':'Utrecht','addressCountry':'Netherlands'}},
+      {'@type':'Place','name':'Hall B','address':{'addressLocality':'Amsterdam','addressCountry':'Netherlands'}},
+  ]),(None,None,None,'Netherlands'))
  def test_beijing_venue_prose(self):
   result=infer(html('The conference will be held in Beijing, China.'),S['url'],'Example Conference')
   self.assertEqual(result['fields']['region'],'APAC');self.assertEqual(result['fields']['country'],'China')

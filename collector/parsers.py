@@ -169,10 +169,27 @@ def _is_event(node: dict) -> bool:
 
 def _extract_location(loc: object) -> tuple[str | None, str | None, str | None, str | None]:
     if isinstance(loc, list):
-        loc = loc[0] if loc else None
+        locations = [_extract_location(item) for item in loc]
+        physical = [location for location in locations if any(location)]
+        if not physical:
+            return None, None, None, None
+
+        def agreed(values):
+            known = {value.casefold(): value for value in values if value}
+            return next(iter(known.values())) if len(known) == 1 else None
+
+        venue, city, region, country = zip(*physical)
+        return agreed(venue), agreed(city), agreed(region), agreed(country)
     if isinstance(loc, str):
         return plain(loc, 240), None, None, None
     if not isinstance(loc, dict):
+        return None, None, None, None
+    kinds = loc.get("@type") or []
+    if isinstance(kinds, str):
+        kinds = [kinds]
+    if isinstance(kinds, list) and any(
+        str(kind).rstrip("/").split("/")[-1] == "VirtualLocation" for kind in kinds
+    ):
         return None, None, None, None
     address = loc.get("address", {})
     if isinstance(address, str):
