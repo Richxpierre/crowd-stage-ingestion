@@ -4,6 +4,7 @@ import time
 import unittest
 from unittest.mock import patch
 from collector.access_recovery import AccessRecovery,AccessBlocked,block_kind,challenge_page
+from collector.fetch import RobotsPathDenied
 
 SEED='https://catalog.example/conferences'
 ALT='https://catalog.example/events'
@@ -15,10 +16,13 @@ class DB:
  def request(self,method,path,**kw):self.requests.append((method,path,kw));return self.rows if method=='GET' else {}
 
 class Reader:
- def __init__(self,blocked=()):self.reads=[];self.blocked=set(blocked)
+ def __init__(self,blocked=(),error=None):self.reads=[];self.alternates=[];self.blocked=set(blocked);self.error=error
+ async def read_public_alternate(self,url):
+  self.alternates.append(url)
+  return await self.read(url)
  async def read(self,url):
   self.reads.append(url)
-  if url==SEED or url in self.blocked:raise RuntimeError('HTTP 403 Cloudflare challenge')
+  if url==SEED or url in self.blocked:raise self.error or RuntimeError('HTTP 403 Cloudflare challenge')
   return {'url':url,'html':'<h1>Conferences</h1><a href="/conference/one">Conference One</a>'}
 
 class Search:
@@ -34,6 +38,8 @@ class AccessTests(unittest.TestCase):
   for text in ('HTTP 403','Cloudflare','CAPTCHA','Access denied'):self.assertEqual(block_kind(text),'anti_bot')
   for text in ('HTTP 404','robots denied (403)','unsafe private address','certificate expired'):self.assertIsNone(block_kind(text))
   self.assertEqual(block_kind('HTTP 429'),'rate_limited')
+  self.assertEqual(block_kind('Website access denied (HTTP 403) at '+SEED+'. This is a page access block, not a robots.txt rule.'),'anti_bot')
+  self.assertEqual(block_kind(RobotsPathDenied('robots.txt blocks '+SEED)),'robots_restricted')
  def test_detect_200_challenge_without_confusing_conference_text(self):
   self.assertTrue(challenge_page({'html':'<title>Just a moment...</title><form id="challenge-form"></form>'}))
   self.assertFalse(challenge_page({'html':'<title>Cloudflare Developer Conference</title><p>Talk about CAPTCHA</p>'}))
@@ -43,6 +49,15 @@ class AccessTests(unittest.TestCase):
    ai.return_value.choose.return_value=[{'field':'follow','node_id':0}];ai.return_value.audit={}
    page=asyncio.run(recovery.read(reader,SEED))
   self.assertEqual(page['url'],ALT);self.assertEqual(reader.reads,[SEED,ALT]);self.assertEqual(recovery.report['status'],'recovered')
+ def test_robots_restriction_uses_only_policy_reader_for_a_different_route(self):
+  recovery=self.recovery();reader=Reader(error=RobotsPathDenied('robots.txt blocks '+SEED))
+  Search.results.insert(0,{'url':SEED+'?retry=1','title':'Same route'})
+  with patch('collector.access_recovery.MiniEnricher') as ai:
+   ai.return_value.choose.return_value=[{'field':'follow','node_id':0}];ai.return_value.audit={}
+   page=asyncio.run(recovery.read(reader,SEED))
+  self.assertEqual(page['url'],ALT)
+  self.assertEqual(reader.reads,[SEED,ALT]);self.assertEqual(reader.alternates,[ALT])
+  self.assertEqual(recovery.report['kind'],'robots_restricted')
  def test_unobserved_or_external_ai_urls_never_fetched(self):
   Search.results=[{'url':'https://evil.example/events','title':'external'},{'url':ALT,'title':'listing'}]
   recovery=self.recovery();reader=Reader()
@@ -59,6 +74,13 @@ class AccessTests(unittest.TestCase):
   config=copy.deepcopy(recovery.config);db=DB([{'status':'completed','result':{'selections':[{'field':'follow','node_id':0}]}}]);reader=Reader()
   resumed=self.recovery(db,config);asyncio.run(resumed.read(reader,SEED))
   self.assertEqual(reader.reads,[ALT]);self.assertEqual(Search.calls,1)
+ def test_central_claude_can_queue_without_provider_credentials_in_crawler(self):
+  recovery=self.recovery();db=recovery.db
+  db.request=lambda *args,**kwargs: {'id':'research','status':'queued'}
+  with patch.dict('os.environ',{'CLAUDE_ENRICHMENT_ENABLED':'1'},clear=True):
+   with self.assertRaises(AccessBlocked):asyncio.run(recovery.read(Reader(),SEED))
+  self.assertTrue(recovery.waiting)
+  self.assertEqual(recovery.report['provider'],'claude_queue')
  def test_failed_manus_is_review_instead_of_waiting_forever(self):
   cfg=copy.deepcopy(JOB['config']);cfg['access_recovery']={'status':'awaiting_enrichment','blocked_url':SEED,'manus_job_id':'mini','candidates':[]}
   recovery=self.recovery(DB([{'status':'failed'}]),cfg)

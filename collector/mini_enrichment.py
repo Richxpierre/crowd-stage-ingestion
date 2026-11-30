@@ -163,7 +163,7 @@ class MiniEnricher:
             if result is None:
                 if stage in ('discovery_setup','access_recovery'):
                     # Setup owns durable continuation and its generation-scoped backup task.
-                    entry['reason']='setup_worker_manages_backup';return []
+                    entry.setdefault('reason','setup_worker_manages_backup');return []
                 from .manus_backup import configured,ManusError
                 if not configured():entry.setdefault('reason','openai_disabled');return []
                 if entry.get('reason') not in CLAUDE_CAPACITY_ERRORS:return []

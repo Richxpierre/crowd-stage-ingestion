@@ -1,6 +1,7 @@
 """Durable async Manus mini tasks. Only the worker submits paid agent requests."""
 import hashlib
 import json
+import os
 import time
 from datetime import datetime,timezone
 from .client import Client
@@ -8,7 +9,8 @@ from .manus_backup import ManusClient,ManusError,configured,prepare_task,validat
 
 def enqueue(payload,db=None,capacity_failure=None):
     from .claude_client import configured as claude_configured
-    if not configured() and not claude_configured():raise ManusError('manus_disabled')
+    central_claude = payload.get('stage')=='access_recovery' and os.environ.get('CLAUDE_ENRICHMENT_ENABLED')=='1'
+    if not configured() and not claude_configured() and not central_claude:raise ManusError('manus_disabled')
     prepare_task(payload)  # Reject unusable excerpts before creating a queue row.
     key=hashlib.sha256(('manus-mini-v2|'+json.dumps(payload,sort_keys=True)).encode()).hexdigest()
     args={'p_fingerprint':key,'p_payload':payload}

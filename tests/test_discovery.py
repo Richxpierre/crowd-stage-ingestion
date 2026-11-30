@@ -15,6 +15,7 @@ class Reader:
     def __init__(self,*args,**kwargs):pass
     async def __aenter__(self):return self
     async def __aexit__(self,*args):pass
+    async def read_public_alternate(self,url):return await self.read(url)
     async def read(self,url):
         self.calls.append(url)
         value=self.pages[url]
@@ -85,7 +86,7 @@ class DiscoveryTests(unittest.TestCase):
         result=asyncio.run(run_job(db,self.job,Reader))
         self.assertEqual(result['status'],'cancelled');self.assertEqual(Reader.calls,[]);self.assertEqual(db.records,[])
     def test_failed_seed_uses_public_index(self):
-        Reader.pages={SEED:RuntimeError('403'),SEED+'llms.txt':LISTING}
+        Reader.pages={SEED:RuntimeError('403'),SEED+'llms.txt':{**LISTING,'url':SEED+'llms.txt'}}
         self.job['config']['settings']={'fallback_seeds':[SEED+'llms.txt','https://evil.org/']}
         db=DB();result=asyncio.run(run_job(db,self.job,Reader))
         self.assertEqual(result['sources_added'],1);self.assertNotIn('https://evil.org/',Reader.calls)

@@ -121,10 +121,13 @@ class Crawl4AIReader:
         except Exception:
             pass  # Navigation can replace a response before its body is readable.
 
-    async def read(self,url):
+    async def read_public_alternate(self,url):
+        return await self.read(url, respect_robots=True)
+
+    async def read(self,url,*,respect_robots=False):
         if time.monotonic()>=self.deadline:raise TimeoutError('Crawl time budget reached')
-        self.fetcher=(self.direct_fetcher if self.skip_robots_for and same_owner(url,self.skip_robots_for) else self.policy_fetcher)
-        self.browser_direct=bool(self.skip_robots_for and same_owner(url,self.skip_robots_for) and not urlsplit(url).path.endswith('.xml'))
+        self.fetcher=(self.direct_fetcher if not respect_robots and self.skip_robots_for and same_owner(url,self.skip_robots_for) else self.policy_fetcher)
+        self.browser_direct=bool(not respect_robots and self.skip_robots_for and same_owner(url,self.skip_robots_for) and not urlsplit(url).path.endswith('.xml'))
         self.active_direct_page=None
         self.fetcher.deadline=min(self.deadline,time.monotonic()+50)
         self.fetcher.timeout=15

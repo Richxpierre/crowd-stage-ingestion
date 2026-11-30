@@ -211,7 +211,12 @@ async def run_job(db,job,reader_factory=Crawl4AIReader,search_factory=SearXNG):
                         if not heartbeat():cancelled=True;break
             except Exception as exc:
                 errors.append({'url':url,'message':str(exc)[:500]})
-                if recovery.stopped:break
+                if recovery.stopped:
+                    if recovery.report.get('status')!='needs_review':break
+                    # Search-assisted leads can still enter review through independent sites.
+                    queue=[(target,level) for target,level in queue
+                           if target in search_candidates and not same_owner(target,seed)]
+                    continue
                 if not fallback_seeds_added:
                     queue.extend((target,0) for target in settings.get('fallback_seeds',[]) if same_owner(target,seed) and target not in visited)
                     fallback_seeds_added=True

@@ -50,14 +50,20 @@ class StaticFirstReader:
     def __init__(self,user_agent,deadline=None,skip_robots_for=None):
         self.deadline=deadline;self.seed=skip_robots_for;self.user_agent=user_agent
         self.fetcher=Fetcher(user_agent,timeout=15,respect_robots=not bool(skip_robots_for));self.fetcher.deadline=deadline
+        self.policy_fetcher=Fetcher(user_agent,timeout=15) if self.seed else self.fetcher
+        self.policy_fetcher.deadline=deadline
         self.browser=None;self.stats={'http_pages':0,'browser_pages':0}
     async def __aenter__(self):return self
     async def __aexit__(self,*args):
         if self.browser:await self.browser.__aexit__(*args)
-    async def read(self,url):
+    async def read_public_alternate(self,url):
+        return await self.read(url, respect_robots=True)
+
+    async def read(self,url,*,respect_robots=False):
         if self.seed and not same_owner(url,self.seed):raise UnsafeDestination('Aggregator reader left its approved host')
         try:
-            _,body,headers=await asyncio.to_thread(self.fetcher.fetch,url)
+            fetcher=self.policy_fetcher if respect_robots else self.fetcher
+            _,body,headers=await asyncio.to_thread(fetcher.fetch,url)
             actual=headers.get('X-CrowdStage-Final-URL',url)
             if BeautifulSoup(body,'html.parser').select_one('a[href]'):
                 self.stats['http_pages']+=1
@@ -65,13 +71,14 @@ class StaticFirstReader:
         except (UnsafeDestination,RobotsPathDenied):raise
         except Exception:
             # A normal robots-denied page is not retried through an override browser.
-            if not self.seed:raise
-        return await self.read_rendered(url)
-    async def read_rendered(self,url):
+            if respect_robots or not self.seed:raise
+        return await self.read_rendered(url,respect_robots=respect_robots)
+    async def read_rendered(self,url,*,respect_robots=False):
         if not self.browser:
             self.browser=Crawl4AIReader(self.user_agent,deadline=self.deadline,skip_robots_for=self.seed)
             await self.browser.__aenter__()
         self.stats['browser_pages']+=1
+        if respect_robots:return await self.browser.read_public_alternate(url)
         return await self.browser.read(url)
 
 

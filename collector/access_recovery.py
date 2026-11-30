@@ -1,10 +1,12 @@
 """Recover public alternate routes, without bypassing access challenges."""
 import asyncio
+import os
 import re
 import time
 from urllib.parse import urlsplit
 from bs4 import BeautifulSoup
 from .crawler_reader import same_owner
+from .fetch import RobotsPathDenied
 from .search import SearXNG,result_url
 from .mini_enrichment import MiniEnricher
 from .manus_backup import configured
@@ -15,10 +17,17 @@ class AccessBlocked(RuntimeError):pass
 
 def block_kind(error):
     text=str(error).lower()
-    if any(x in text for x in ('robots','certificate','unsafe','private address','ssrf')):return None
+    if any(x in text for x in ('certificate','unsafe','private address','ssrf')):return None
+    if isinstance(error, RobotsPathDenied) or text.startswith('robots.txt blocks '):return 'robots_restricted'
+    # Fetcher's HTTP denial explicitly says it is not a robots.txt rule.
+    if 'robots' in text and 'not a robots.txt rule' not in text:return None
     if re.search(r'\b429\b|too many requests|rate.limit',text):return 'rate_limited'
     if re.search(r'\b403\b|cloudflare|captcha|access denied|bot verification|anti.bot|challenge page',text):return 'anti_bot'
     return None
+
+
+def same_route(left, right):
+    return same_owner(left,right) and urlsplit(left).path.rstrip('/')==urlsplit(right).path.rstrip('/')
 
 
 def challenge_page(page):
@@ -47,14 +56,14 @@ class AccessRecovery:
     async def read(self,reader,url):
         if self.used and self.report.get('blocked_url')==url:raise AccessBlocked(self.report.get('reason','Access recovery already attempted'))
         if self.report.get('blocked_url')==url and self.report.get('manus_job_id') and not self.used:
-            return await self.recover(reader,url,'anti_bot')
+            return await self.recover(reader,url,self.report.get('kind') or 'anti_bot')
         try:
             page=await reader.read(url)
             if challenge_page(page):raise AccessBlocked('Anti-bot challenge page')
             return page
         except Exception as exc:
             kind=block_kind(exc)
-            if not kind:raise
+            if not kind or not same_owner(url,self.config['url']):raise
             self.report['original_error']=str(exc)[:160]
             return await self.recover(reader,url,kind)
 
@@ -79,11 +88,11 @@ class AccessRecovery:
             if isinstance(fallback,list) and not self.report.get('manus_job_id'):
                 for value in fallback[:3]:
                     target=result_url(value)
-                    if not target or target==url or not same_owner(target,self.config['url']):continue
+                    if not target or same_route(target,url) or not same_owner(target,self.config['url']):continue
                     if not self.live():raise AccessBlocked('Recovery cancelled')
                     try:
-                        page=await reader.read(target)
-                        if not same_owner(page['url'],self.config['url']) or challenge_page(page) or not BeautifulSoup(page.get('html',''),'html.parser').select_one('a[href]'):raise AccessBlocked('Configured public index was blocked or empty')
+                        page=await reader.read_public_alternate(target)
+                        if same_route(page['url'],url) or not same_owner(page['url'],self.config['url']) or challenge_page(page) or not BeautifulSoup(page.get('html',''),'html.parser').select_one('a[href]'):raise AccessBlocked('Configured public index was blocked or empty')
                         attempts.append({'url':target,'status':'accessible'})
                         self.report.update(status='recovered',recovered_url=page['url'],provider='configured_route',reason='Configured public alternate loaded without AI credits. Normal discovery gates still apply.')
                         return page
@@ -106,7 +115,7 @@ class AccessRecovery:
                 nodes=[];seen={result_url(url)}
                 for item in found.get('results',[]):
                     candidate=result_url(item.get('url'))
-                    if not candidate or candidate in seen or not same_owner(candidate,self.config['url']):continue
+                    if not candidate or candidate in seen or same_route(candidate,url) or not same_owner(candidate,self.config['url']):continue
                     if re.search(r'\.(?:pdf|png|jpe?g|zip|xml|rss|ics)(?:$|[?])',candidate,re.I):continue
                     seen.add(candidate);nodes.append({'id':len(nodes),'url':candidate,'value':urlsplit(candidate).path[:100],
                         'label':str(item.get('title') or '')[:100],'context':'Public search result on aggregator domain'})
@@ -119,12 +128,16 @@ class AccessRecovery:
                 choices=await asyncio.to_thread(ai.choose,'access_recovery',url,'Find an accessible conference listing route',['follow'],payload_nodes)
                 self.report['ai']=ai.audit
                 queued={'status':'completed','result':{'selections':choices}}
-                if not choices and configured():
+                from .claude_client import configured as claude_configured
+                from .mini_enrichment import CLAUDE_CAPACITY_ERRORS
+                reason=next((p['reason'] for p in reversed(ai.audit.get('passes',[])) if 'reason' in p),None)
+                capacity_failure=reason if reason in CLAUDE_CAPACITY_ERRORS and configured() else None
+                if not choices and (configured() or claude_configured() or os.environ.get('CLAUDE_ENRICHMENT_ENABLED')=='1'):
                     if not self.live():raise AccessBlocked('Recovery cancelled')
                     from .manus_queue import enqueue
                     queued=enqueue({'stage':'access_recovery','url':url,'event':'Aggregator recovery '+self.job['target_id'],
-                        'fields':['follow'],'nodes':payload_nodes},self.db)
-                    self.report.update(manus_job_id=queued['id'],provider='manus')
+                        'fields':['follow'],'nodes':payload_nodes},self.db,capacity_failure=capacity_failure)
+                    self.report.update(manus_job_id=queued['id'],provider='manus' if capacity_failure else 'claude_queue')
             if queued['status'] in ('queued','running'):
                 self.report.update(status='awaiting_enrichment',reason='Access blocked. Waiting for mini enrichment to select public alternate routes; shared credit buffer applies.')
                 raise AccessBlocked(self.report['reason'])
@@ -132,13 +145,13 @@ class AccessRecovery:
             allowed={n['id']:n['url'] for n in nodes};urls=[]
             for choice in (queued.get('result') or {}).get('selections',[]):
                 target=allowed.get(choice.get('node_id'))
-                if choice.get('field')=='follow' and target and target not in urls:urls.append(target)
+                if choice.get('field')=='follow' and target and not same_route(target,url) and target not in urls:urls.append(target)
             for target in urls[:max(0,3-len(attempts))]:
                 if not self.live():raise AccessBlocked('Recovery cancelled')
                 if time.monotonic()+8>=self.deadline:break
                 try:
-                    page=await reader.read(target)  # No recursion, proxy rotation, or CAPTCHA solving.
-                    if not same_owner(page['url'],self.config['url']) or challenge_page(page):raise AccessBlocked('Alternate route is blocked or left the aggregator')
+                    page=await reader.read_public_alternate(target)
+                    if same_route(page['url'],url) or not same_owner(page['url'],self.config['url']) or challenge_page(page):raise AccessBlocked('Alternate route is blocked or left the aggregator')
                     if not BeautifulSoup(page.get('html',''),'html.parser').select_one('a[href]'):raise AccessBlocked('Alternate route has no usable listing links')
                     attempts.append({'url':target,'status':'accessible'})
                     self.report.update(status='recovered',recovered_url=page['url'],reason='Mini-selected public route loaded. Normal discovery and validation gates still apply.')
