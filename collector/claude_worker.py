@@ -123,25 +123,46 @@ def process_events(db,claude,limit,deadline):
             if issue:
                 outcome='review';report={'reason':issue,'classification':kind}
             else:
-                missing=[f for f in ('format','region') if not event.get(f)]
+                missing=['region'] if not event.get('region') else []
                 if not event.get('vertical_slug'):missing.append('industry_research')
-                if missing:missing += [f for f in ('country','city','venue') if not event.get(f)]
-                # Optional unknown price/attendance do not block publication or
-                # trigger endless paid requests after required facts are complete.
+                if not (event.get('city') or event.get('venue')):missing.extend(('city','venue'))
+                if 'region' in missing and not event.get('country'):missing.append('country')
+                # Missing optional fields do not warrant a paid provider request.
                 if missing:
                     url,text,digest,body=read_page(event['external_url'])
                     from .metadata import infer
                     deterministic=infer(body,url,event['name'],event,single_event=False)
-                    for field in ('country','region','format'):
-                        if field in missing and deterministic['fields'].get(field):
+                    for field in ('country','region','city','format'):
+                        if not event.get(field) and deterministic['fields'].get(field):
                             value=deterministic['fields'][field]
                             patch[field]='in-person' if value=='in_person' else 'virtual' if value=='online' else value
                     missing=[f for f in missing if f not in patch]
+                    if patch.get('region'):
+                        missing=[f for f in missing if f!='country']
+                    if patch.get('city'):
+                        missing=[f for f in missing if f!='venue']
+                    industry_proof=None
+                    if 'industry_research' in missing:
+                        from .industry import classify
+                        topic=deterministic['fields'].get('industry_text','')
+                        candidate=classify(db,[{'title':event['name'],'industry_text':topic}])[0]
+                        classification=candidate['extraction']['metadata_enrichment']['industry_classification']
+                        if candidate['_industry_resolved']:
+                            for term in classification.get('matched_terms',[]):
+                                if not isinstance(term,str) or not 3<=len(term)<=60:continue
+                                quote=re.search(r'(?<!\w)'+re.escape(term)+r'(?!\w)',text,re.I)
+                                if not quote:continue
+                                patch['industry_research']=quote.group()
+                                industry_proof={'value':quote.group(),'text':quote.group(),'method':'event_text_rules',
+                                                'confidence':'high','page_url':url}
+                                missing.remove('industry_research')
+                                break
                     evidence=[]
                     if missing:evidence,_=claude.research_fields(event['name'],url,missing,text)
                     fields,proof,warnings=normalize_evidence(evidence,text,event['name'],url,{**event,**patch})
                     patch.update(fields)
                     report={'evidence':proof,'warnings':warnings,'page_url':url,'snapshot_sha256':digest,'method':'quoted_organizer_page'}
+                    if industry_proof:report['evidence']['industry_research']=industry_proof
                     for field in patch:
                         if field not in report['evidence'] and field in deterministic.get('evidence',{}):report['evidence'][field]=deterministic['evidence'][field]
         except DatabaseError:raise
