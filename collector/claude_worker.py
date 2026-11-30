@@ -100,8 +100,10 @@ def process_research(db,claude,limit,deadline):
             error=str(exc)[:500];LOG.warning('Research job did not finish: %s',error)
         db.request('POST','rpc/finish_claude_research',json={'p_id':job['id'],'p_claim':job['claim_token'],'p_result':result,'p_error':error})
         count+=1
-        if not error:
-            if result.get('evidence') or result.get('selections'):wake_consumers(db,job)
+        # Recovery must also resume after an empty result or a terminal failure.
+        # Its resume RPC checks the settled status and ignores pending retries.
+        if payload.get('stage')=='access_recovery' or not error and (result.get('evidence') or result.get('selections')):
+            wake_consumers(db,job)
         if error and retryable_provider(error):raise RuntimeError(error)
     return count
 

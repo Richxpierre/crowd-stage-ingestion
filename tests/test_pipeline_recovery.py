@@ -59,6 +59,13 @@ class RecoveryTests(unittest.TestCase):
   with patch('collector.claude_worker.configuration',return_value={'can_run':True}),patch('collector.manus_queue.wake_consumers'):
    process_research(db,claude,1,time.monotonic()+100)
   self.assertEqual(db.request.call_args.kwargs['json']['p_result'],{'selections':[{'field':'country','node_id':2}]})
+ def test_empty_access_recovery_result_resumes_review(self):
+  job={'id':'job','claim_token':'uuid','payload':{'stage':'access_recovery','fields':['follow'],'nodes':[{'id':0}]}}
+  db=Mock();db.request.side_effect=[job,None]
+  claude=Mock();claude.select_evidence.return_value=({'selections':[]},{})
+  with patch('collector.claude_worker.configuration',return_value={'can_run':True}),patch('collector.manus_queue.wake_consumers') as wake:
+   self.assertEqual(process_research(db,claude,1,time.monotonic()+100),1)
+  wake.assert_called_once_with(db,job)
  def test_saved_research_is_reused_with_both_providers_paused(self):
   from collector.manus_research import research_job
   db=Mock();db.request.return_value=[{'id':'saved','status':'completed','result':{'evidence':[]}}]
