@@ -27,6 +27,33 @@ def region_for(value):
  code=country_code(value);return COUNTRIES[code][1] if code else None
 
 
+# City/state pairs and distinctive convention-center names resolve location without a bare state code.
+US_LOCATION = re.compile(
+ r'\b(?:Santa Clara\s*,?\s*(?:CA|California)|New Orleans\s*,?\s*(?:LA|Louisiana)|'
+ r'(?:Fort|Ft\.?) Lauderdale\s*,?\s*(?:FL|Florida)|Las Vegas\s*,?\s*(?:NV|Nevada)|'
+ r'Cleveland\s*,?\s*(?:OH|Ohio)|Boston\s*,?\s*(?:MA|Massachusetts)|Chicago\s*,?\s*(?:IL|Illinois)|'
+ r'New York\s*,?\s*(?:NY|New York)|San Francisco\s*,?\s*(?:CA|California)|'
+ r'Austin\s*,?\s*(?:TX|Texas)|Seattle\s*,?\s*(?:WA|Washington)|Mandalay Bay Convention Center|'
+ r'Huntington Convention Center of Cleveland|Ernest N\.? Morial Convention Center|'
+ r'Las Vegas Convention Center|McCormick Place)\b',re.I)
+
+
+def saved_address_country(known):
+ location=known.get('location')
+ structured=location.get('country_code') if isinstance(location,dict) else None
+ if structured:
+  return (country_code(structured),structured) if country_code(structured) else None
+ matches={}
+ for value in (known.get('city'),known.get('venue')):
+  text=' '.join(str(value or '').split())
+  if not text or len(text)>350:continue
+  last=text.rsplit(',',1)[-1].strip()
+  explicit=ALIASES.get(last.casefold()) if len(last)>3 else None
+  if explicit:matches[explicit]=text
+  if US_LOCATION.search(text):matches['US']=text
+ return next(iter(matches.items())) if len(matches)==1 else None
+
+
 def venue_address_country(scope, venue):
  def words(text):
   return sorted(re.findall(r'[^\W_]+', unicodedata.normalize('NFKC', text).casefold()))
@@ -72,7 +99,7 @@ def infer(body,url,title,known=None,node=None,single_event=False):
  code=country_code(known.get('country'))
  if code:put('region',COUNTRIES[code][1],'event_country',known['country'])
  if not code:
-  address_country = venue_address_country(main, known.get('venue'))
+  address_country = saved_address_country(known) or venue_address_country(main, known.get('venue'))
   if address_country:
    code, address = address_country
    put('country', COUNTRIES[code][0], 'event_venue_address', address)

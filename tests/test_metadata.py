@@ -34,6 +34,15 @@ class MetadataTests(unittest.TestCase):
  def test_beijing_venue_prose(self):
   result=infer(html('The conference will be held in Beijing, China.'),S['url'],'Example Conference')
   self.assertEqual(result['fields']['region'],'APAC');self.assertEqual(result['fields']['country'],'China')
+ def test_resolves_missing_country_from_explicit_city_state_or_named_venue(self):
+  from collector.metadata import infer
+  for known in ({'venue':'Santa Clara Convention Center Santa Clara, CA'},
+                {'venue':'Huntington Convention Center of Cleveland'},
+                {'location':{'country_code':'US'}}):
+   result=infer('<h1>Technology Expo</h1>','https://organizer.org/','Technology Expo',known)
+   self.assertEqual(result['fields'].get('region'),'North America')
+  result=infer('<h1>Technology Expo</h1>','https://organizer.org/','Technology Expo',{'city':'Portland'})
+  self.assertNotIn('region',result['fields'])
  def test_country_domain_is_suggestion_not_fact(self):
   result=infer(html(), 'https://example.de/event','Example Conference')
   self.assertNotIn('region',result['fields']);self.assertEqual(result['suggestions']['region']['value'],'Europe')
