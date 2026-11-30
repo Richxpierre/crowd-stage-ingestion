@@ -244,6 +244,12 @@ class ClaudeClient:
             'from the provided organizer page text. Never guess, invent, or extrapolate. Provide exact direct quotes '
             'from the text verifying each field value. Match the specified conference edition strictly.'
         )
+        if 'industry_research' in fields:
+            system_prompt += (
+                ' For industry_research, quote the primary industry served by the event, using a verbatim industry'
+                ' phrase of up to 60 characters from its title or description. Prefer a passage that names it as an'
+                ' industry or sector. Ignore sponsors, venues, and industries mentioned in passing.'
+            )
         payload = {
             'event': event_title,
             'url': url,
